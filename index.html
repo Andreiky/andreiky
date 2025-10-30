@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>Levi Runner — Corrida Infinita</title>
+  <style>
+    :root{--bg:#0b1020;--ground:#222831;--accent:#1fb6ff;--text:#e6eef8}
+    html,body{height:100%;margin:0;font-family:Inter,system-ui,Arial,Helvetica;background:linear-gradient(180deg,#071426 0%, #0b1020 60%);color:var(--text)}
+    #gameWrap{display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;padding:12px;box-sizing:border-box}
+    canvas{display:block;border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,.6);background:linear-gradient(180deg,#0b1220,#082338);max-width:100%;}
+    .ui{position:absolute;top:18px;left:18px;right:18px;display:flex;justify-content:space-between;align-items:center;pointer-events:none}
+    .panel{background:rgba(0,0,0,0.25);backdrop-filter:blur(4px);padding:10px 14px;border-radius:10px;color:var(--text);font-weight:600}
+    .controls{position:absolute;bottom:18px;left:50%;transform:translateX(-50%);display:flex;gap:12px;pointer-events:auto}
+    .btn{background:linear-gradient(180deg, rgba(255,255,255,0.03), rgba(255,255,255,0.01));border:1px solid rgba(255,255,255,0.06);padding:12px 18px;border-radius:999px;color:var(--text);font-weight:700;cursor:pointer}
+    .overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:auto}
+    .menu{width:700px;max-width:95%;background:linear-gradient(180deg,rgba(255,255,255,0.03),rgba(255,255,255,0.01));border-radius:16px;padding:28px;box-shadow:0 14px 40px rgba(0,0,0,.6);text-align:center}
+    h1{margin:0 0 8px 0}
+    p.lead{margin:0 0 18px 0;color:#cfe9ff}
+    .muted{opacity:0.7;font-size:13px}
+    footer{position:fixed;right:12px;bottom:12px;font-size:12px;color:rgba(255,255,255,0.5)}
+  </style>
+</head>
+<body>
+  <div id="gameWrap">
+    <div class="ui">
+      <div class="panel">Score: <span id="score">0</span></div>
+      <div class="panel">Velocidade: <span id="speed">1.0x</span></div>
+    </div>
+
+    <canvas id="gameCanvas" width="900" height="500"></canvas>
+
+    <div class="overlay" id="menuOverlay">
+      <div class="menu">
+        <h1>Levi Runner</h1>
+        <p class="lead">Fuja do Titã Bestial! Colete titãs (moedas) e evite obstáculos.</p>
+        <button class="btn" id="startBtn">Iniciar Jogo</button>
+      </div>
+    </div>
+
+    <div class="overlay" id="gameOverOverlay" style="display:none;">
+      <div class="menu">
+        <h1>Game Over</h1>
+        <p class="lead">Pontuação final: <strong id="finalScore">0</strong></p>
+        <button class="btn" id="restartBtn">Jogar Novamente</button>
+      </div>
+    </div>
+
+    <footer>Feito com ❤️ — Levi Runner</footer>
+  </div>
+
+  <script>
+  const CONFIG = {
+    laneCount: 3,
+    baseSpeed: 3.5,
+    accelPerSecond: 0.02,
+    maxSpeed: 12,
+    gravity: 0.9,
+    jumpStrength: 14,
+    coinScore: 10,
+    obstacleSpawnInterval: 1100,
+    coinSpawnInterval: 700,
+    minSpawnDistance: 220
+  };
+
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  function groundY(){ return H - 80; }
+  function laneCenter(i){ const totalW=W-200,left=120,laneW=totalW/CONFIG.laneCount;return left+laneW*i+(laneW-54)/2; }
+  function rand(min,max){ return Math.random()*(max-min)+min; }
+
+  let state='menu',score=0,speed=CONFIG.baseSpeed,lastTime=0,player,pursuer;
+  let entities={obstacles:[],coins:[]};
+  let spawnTimers={obstacle:0,coin:0};
+  const scoreEl=document.getElementById('score');
+  const speedEl=document.getElementById('speed');
+  const finalScoreEl=document.getElementById('finalScore');
+
+  class Player{
+    constructor(){this.width=54;this.height=80;this.x=W*0.18;this.y=H-140;this.vy=0;this.lane=1;this.targetLane=1;this.onGround=true;}
+    update(dt){const laneX=laneCenter(this.targetLane);this.x+=(laneX-this.x)*Math.min(1,dt*12);this.vy+=CONFIG.gravity;this.y+=this.vy;if(this.y>groundY()-this.height){this.y=groundY()-this.height;this.vy=0;this.onGround=true;}else this.onGround=false;}
+    jump(){if(this.onGround){this.vy=-CONFIG.jumpStrength;this.onGround=false;}}
+    moveLeft(){this.targetLane=Math.max(0,this.targetLane-1);}
+    moveRight(){this.targetLane=Math.min(CONFIG.laneCount-1,this.targetLane+1);}
+    draw(ctx){ctx.fillStyle='#e6eef8';ctx.fillRect(this.x,this.y,this.width,this.height);}
+  }
+
+  class Pursuer{
+    constructor(){this.x=-200;this.y=groundY()-160;this.width=100;this.height=160;}
+    update(dt){const desiredX=player.x-260-Math.max(0,(speed-3)*10);this.x+=(desiredX-this.x)*Math.min(1,dt*0.002);}
+    draw(ctx){ctx.fillStyle='#7a5a3a';ctx.fillRect(this.x,this.y,this.width,this.height);}
+  }
+
+  // 🔹 Apenas obstáculos pequenos agora
+  function spawnObstacle(){
+    const lane=Math.floor(rand(0,CONFIG.laneCount));
+    const obsWidth=48;
+    const obsHeight=48;
+    const minX=player.x+CONFIG.minSpawnDistance;
+    const obs={x:minX+rand(150,300),lane:lane,width:obsWidth,height:obsHeight};
+    entities.obstacles.push(obs);
+  }
+
+  function spawnCoin(){
+    const lane=Math.floor(rand(0,CONFIG.laneCount));
+    const minX=player.x+CONFIG.minSpawnDistance;
+    const coin={x:minX+rand(180,340),lane:lane,r:12,wobble:Math.random()*6};
+    entities.coins.push(coin);
+  }
+
+  function startGame(){
+    state='playing';score=0;speed=CONFIG.baseSpeed;
+    entities={obstacles:[],coins:[]};
+    player=new Player();pursuer=new Pursuer();
+    document.getElementById('menuOverlay').style.display='none';
+    document.getElementById('gameOverOverlay').style.display='none';
+    lastTime=performance.now();
+    requestAnimationFrame(loop);
+  }
+
+  function endGame(){
+    state='gameover';finalScoreEl.textContent=score;
+    document.getElementById('gameOverOverlay').style.display='flex';
+  }
+
+  document.getElementById('startBtn').onclick=startGame;
+  document.getElementById('restartBtn').onclick=startGame;
+
+  const keys={};
+  window.addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=true;});
+  window.addEventListener('keyup',e=>{keys[e.key.toLowerCase()]=false;});
+
+  function loop(t){
+    const dt=Math.min(40,t-lastTime||16);lastTime=t;
+    speed=Math.min(CONFIG.maxSpeed,speed+CONFIG.accelPerSecond*(dt/16));
+
+    spawnTimers.obstacle+=dt;
+    spawnTimers.coin+=dt;
+    if(spawnTimers.obstacle>CONFIG.obstacleSpawnInterval-speed*30){
+      spawnTimers.obstacle=0;if(Math.random()>0.25)spawnObstacle();
+    }
+    if(spawnTimers.coin>CONFIG.coinSpawnInterval){
+      spawnTimers.coin=0;if(Math.random()>0.25)spawnCoin();
+    }
+
+    if(keys['arrowleft']||keys['a']){player.moveLeft();keys['arrowleft']=false;keys['a']=false;}
+    if(keys['arrowright']||keys['d']){player.moveRight();keys['arrowright']=false;keys['d']=false;}
+    if(keys['arrowup']||keys['w']||keys[' ']){player.jump();keys['arrowup']=false;keys['w']=false;keys[' ']=false;}
+
+    player.update(dt);pursuer.update(dt);
+
+    for(let o of entities.obstacles)o.x-=speed;
+    for(let c of entities.coins){c.x-=speed*1.05;c.wobble+=0.06;}
+
+    for(let i=entities.coins.length-1;i>=0;i--){
+      const c=entities.coins[i];
+      const cx=c.x;const cy=groundY()-40-Math.sin(c.wobble)*8;
+      if(cx>player.x&&cx<player.x+player.width&&cy>player.y&&cy<player.y+player.height+30){
+        entities.coins.splice(i,1);score+=CONFIG.coinScore;
+      }
+    }
+
+    for(let i=entities.obstacles.length-1;i>=0;i--){
+      const o=entities.obstacles[i];
+      const ox=o.x;const oy=groundY()-o.height;
+      if(ox<player.x+player.width&&ox+o.width>player.x&&oy<player.y+player.height){endGame();return;}
+      if(o.x+o.width<-200)entities.obstacles.splice(i,1);
+    }
+
+    if(pursuer.x+pursuer.width>player.x+10){endGame();return;}
+    score+=Math.floor((speed/100)*dt);
+
+    render();
+    scoreEl.textContent=score;
+    speedEl.textContent=(speed/CONFIG.baseSpeed).toFixed(2)+'x';
+    if(state==='playing')requestAnimationFrame(loop);
+  }
+
+  function render(){
+    ctx.clearRect(0,0,W,H);
+    const g=ctx.createLinearGradient(0,0,0,H);
+    g.addColorStop(0,'#061225');g.addColorStop(1,'#071426');
+    ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+    ctx.fillStyle='#0f1720';ctx.fillRect(0,groundY(),W,H-groundY());
+
+    for(let i=0;i<CONFIG.laneCount;i++){
+      const cx=laneCenter(i)+10;ctx.fillStyle='rgba(255,255,255,0.03)';
+      ctx.fillRect(cx,groundY(),(W-240)/CONFIG.laneCount-20,6);
+    }
+
+    for(let o of entities.obstacles){
+      const ox=o.x;const oy=groundY()-o.height;
+      ctx.fillStyle='#a63d2a';ctx.fillRect(ox,oy,o.width,o.height);
+    }
+
+    for(let c of entities.coins){
+      const cx=c.x;const cy=groundY()-40-Math.sin(c.wobble)*8;
+      ctx.beginPath();ctx.arc(cx,cy,12,0,Math.PI*2);
+      ctx.fillStyle='#ffd166';ctx.fill();
+    }
+
+    pursuer.draw(ctx);
+    player.draw(ctx);
+  }
+  </script>
+</body>
+</html>
